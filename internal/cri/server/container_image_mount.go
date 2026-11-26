@@ -25,6 +25,7 @@ import (
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/mount"
+	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
@@ -114,7 +115,7 @@ func (c *criService) mutateImageMount(
 		}
 
 		i := containerd.NewImageWithPlatform(c.client, img, platforms.Only(platform))
-		if err := i.Unpack(ctx, snapshotter); err != nil {
+		if err := customopts.UnpackImage(ctx, c.client, i, snapshotter); err != nil {
 			return fmt.Errorf("failed to unpack image volume: %w", err)
 		}
 

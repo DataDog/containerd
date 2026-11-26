@@ -41,7 +41,7 @@ import (
 
 // WithNewSnapshot wraps `containerd.WithNewSnapshot` so that if creating the
 // snapshot fails we make sure the image is actually unpacked and retry.
-func WithNewSnapshot(id string, i containerd.Image, appendSnapshotLabels bool, opts ...snapshots.Opt) containerd.NewContainerOpts {
+func WithNewSnapshot(id string, i containerd.Image, opts ...snapshots.Opt) containerd.NewContainerOpts {
 	f := containerd.WithNewSnapshot(id, i, opts...)
 	return func(ctx context.Context, client *containerd.Client, c *containers.Container) error {
 		if err := f(ctx, client, c); err != nil {
@@ -49,7 +49,7 @@ func WithNewSnapshot(id string, i containerd.Image, appendSnapshotLabels bool, o
 				return err
 			}
 
-			if err := unpackImage(ctx, client, i, c.Snapshotter, appendSnapshotLabels); err != nil {
+			if err := UnpackImage(ctx, client, i, c.Snapshotter); err != nil {
 				return fmt.Errorf("error unpacking image: %w", err)
 			}
 			return f(ctx, client, c)
@@ -58,7 +58,13 @@ func WithNewSnapshot(id string, i containerd.Image, appendSnapshotLabels bool, o
 	}
 }
 
-func unpackImage(ctx context.Context, client *containerd.Client, i containerd.Image, snapshotter string, appendSnapshotLabels bool) error {
+// UnpackImage unpacks an image into the given snapshotter through the core
+// unpacker, always appending the snapshot annotations remote snapshotters
+// need to recognize, stage and mount their layers. Unlike the pull path,
+// this in-process re-unpack cannot be gated on the CRI
+// DisableSnapshotAnnotations flag: the flag is incompatible with the
+// transfer service, forcing local pull mode which skips image verifiers.
+func UnpackImage(ctx context.Context, client *containerd.Client, i containerd.Image, snapshotter string) error {
 	ctx, done, err := client.WithLease(ctx)
 	if err != nil {
 		return err
@@ -93,9 +99,7 @@ func unpackImage(ctx context.Context, client *containerd.Client, i containerd.Im
 	childrenHandler = images.LimitManifests(childrenHandler, matcher, 1)
 
 	var h images.Handler = childrenHandler
-	if appendSnapshotLabels {
-		h = snpkg.AppendInfoHandlerWrapper(i.Name())(h)
-	}
+	h = snpkg.AppendInfoHandlerWrapper(i.Name())(h)
 
 	if err := images.Dispatch(ctx, u.Unpack(h), nil, i.Target()); err != nil {
 		_, _ = u.Wait()
