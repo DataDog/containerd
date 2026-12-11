@@ -27,6 +27,7 @@ import (
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/containerd/v2/plugins/snapshots/erofs"
 	"github.com/docker/go-units"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 const (
@@ -49,6 +50,9 @@ type Config struct {
 	// If `SetImmutable` is enabled, IMMUTABLE_FL will be set on layer blobs.
 	SetImmutable bool `toml:"set_immutable"`
 
+	// FsyncOnCommit enables fsyncing a snapshot's directory before the snapshot is committed
+	FsyncOnCommit bool `toml:"fsync_on_commit"`
+
 	// DefaultSize is the default size of a writable layer in string
 	DefaultSize string `toml:"default_size"`
 
@@ -57,13 +61,25 @@ type Config struct {
 	DmverityMode string `toml:"dmverity_mode"`
 }
 
+// snapshotterPlatforms returns the platforms this snapshotter advertises: the
+// default platform, plus the "erofs" OS feature platform (see the EROFS image
+// layer format specification, https://github.com/erofs/erofs-image-spec) so
+// that clients pulling with --snapshotter erofs prefer the native EROFS image
+// variant when one is available in a multi-platform index.
+func snapshotterPlatforms() []ocispec.Platform {
+	erofsPlatform := platforms.DefaultSpec()
+	result := []ocispec.Platform{erofsPlatform}
+	erofsPlatform.OSFeatures = []string{"erofs"}
+	return append(result, erofsPlatform)
+}
+
 func init() {
 	registry.Register(&plugin.Registration{
 		Type:   plugins.SnapshotPlugin,
 		ID:     "erofs",
 		Config: &Config{},
 		InitFn: func(ic *plugin.InitContext) (any, error) {
-			ic.Meta.Platforms = append(ic.Meta.Platforms, platforms.DefaultSpec())
+			ic.Meta.Platforms = append(ic.Meta.Platforms, snapshotterPlatforms()...)
 
 			config, ok := ic.Config.(*Config)
 			if !ok {
@@ -86,6 +102,10 @@ func init() {
 
 			if config.SetImmutable {
 				opts = append(opts, erofs.WithImmutable())
+			}
+
+			if config.FsyncOnCommit {
+				opts = append(opts, erofs.WithFsyncOnCommit())
 			}
 
 			if config.DefaultSize != "" {
