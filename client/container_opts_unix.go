@@ -21,9 +21,6 @@ package client
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"syscall"
 
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/mount"
@@ -120,39 +117,6 @@ func withRemappedSnapshotBase(id string, i Image, uidmaps, gidmaps []specs.Linux
 
 func remapRootFS(ctx context.Context, mounts []mount.Mount, idMap userns.IDMap) error {
 	return mount.WithTempMount(ctx, mounts, func(root string) error {
-		return filepath.Walk(root, chown(root, idMap))
+		return userns.ChownToHost(root, idMap)
 	})
-}
-
-func chown(root string, idMap userns.IDMap) filepath.WalkFunc {
-	return func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		stat := info.Sys().(*syscall.Stat_t)
-		h, cerr := idMap.ToHost(userns.User{Uid: stat.Uid, Gid: stat.Gid})
-		if cerr != nil {
-			return cerr
-		}
-		// chown clears file capabilities. Read and translate them before changing
-		// ownership, then restore them after all metadata changes.
-		var caps []byte
-		if info.Mode().IsRegular() {
-			caps, cerr = remappedFileCapabilities(path, idMap)
-			if cerr != nil {
-				return cerr
-			}
-		}
-		// be sure the lchown the path as to not de-reference the symlink to a host file
-		if cerr = os.Lchown(path, int(h.Uid), int(h.Gid)); cerr != nil {
-			return cerr
-		}
-		// we must retain special permissions such as setuid, setgid and sticky bits
-		if mode := info.Mode(); mode&os.ModeSymlink == 0 && mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
-			if err := os.Chmod(path, mode); err != nil {
-				return err
-			}
-		}
-		return restoreFileCapabilities(path, caps)
-	}
 }

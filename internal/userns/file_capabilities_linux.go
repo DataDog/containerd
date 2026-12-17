@@ -16,14 +16,13 @@
    limitations under the License.
 */
 
-package client
+package userns
 
 import (
 	"encoding/binary"
 	"errors"
 	"fmt"
 
-	"github.com/containerd/containerd/v2/internal/userns"
 	"github.com/containerd/continuity/sysx"
 	"golang.org/x/sys/unix"
 )
@@ -41,7 +40,9 @@ const (
 	capSize3            = 24
 )
 
-func remappedFileCapabilities(path string, idMap userns.IDMap) ([]byte, error) {
+// remappedFileCapabilities reads the file capabilities of path, if any, and
+// returns them with their root UID translated by translateRootUID.
+func remappedFileCapabilities(path string, translateRootUID func(uint32) (uint32, error)) ([]byte, error) {
 	caps, err := sysx.LGetxattr(path, fileCapabilityXattr)
 	if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.EOPNOTSUPP) {
 		return nil, nil
@@ -49,7 +50,7 @@ func remappedFileCapabilities(path string, idMap userns.IDMap) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read file capabilities for %q: %w", path, err)
 	}
-	caps, err = remapFileCapabilities(caps, idMap)
+	caps, err = remapFileCapabilities(caps, translateRootUID)
 	if err != nil {
 		return nil, fmt.Errorf("remap file capabilities for %q: %w", path, err)
 	}
@@ -57,9 +58,9 @@ func remappedFileCapabilities(path string, idMap userns.IDMap) ([]byte, error) {
 }
 
 // remapFileCapabilities scopes the saved capabilities to their original root
-// UID translated into the destination user namespace. Restoring a revision 2
-// xattr verbatim would leave it scoped to host root, not the remapped root.
-func remapFileCapabilities(caps []byte, idMap userns.IDMap) ([]byte, error) {
+// UID translated by translateRootUID. Restoring a revision 2 xattr verbatim
+// would leave it scoped to host root, not the remapped root.
+func remapFileCapabilities(caps []byte, translateRootUID func(uint32) (uint32, error)) ([]byte, error) {
 	if len(caps) < 4 {
 		return nil, fmt.Errorf("invalid file capability length %d", len(caps))
 	}
@@ -83,16 +84,14 @@ func remapFileCapabilities(caps []byte, idMap userns.IDMap) ([]byte, error) {
 	if revision == capRevision3 {
 		rootUID = binary.LittleEndian.Uint32(caps[20:24])
 	}
-	// Capability root IDs are UIDs; the GID mapping is unrelated.
-	uidMap := userns.IDMap{UidMap: idMap.UidMap}
-	root, err := uidMap.ToHost(userns.User{Uid: rootUID})
+	root, err := translateRootUID(rootUID)
 	if err != nil {
 		return nil, err
 	}
 	mapped := make([]byte, capSize3)
 	copy(mapped, caps)
 	binary.LittleEndian.PutUint32(mapped, capRevision3|(magic&capEffective))
-	binary.LittleEndian.PutUint32(mapped[20:24], root.Uid)
+	binary.LittleEndian.PutUint32(mapped[20:24], root)
 	return mapped, nil
 }
 

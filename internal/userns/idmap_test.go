@@ -179,6 +179,84 @@ func TestToHost(t *testing.T) {
 	}
 }
 
+func TestToContainer(t *testing.T) {
+	idmap := IDMap{
+		UidMap: []specs.LinuxIDMapping{
+			{ContainerID: 0, HostID: 100000, Size: 65536},
+			{ContainerID: 70000, HostID: 300000, Size: 10},
+		},
+		GidMap: []specs.LinuxIDMapping{
+			{ContainerID: 0, HostID: 200000, Size: 65536},
+		},
+	}
+	for _, test := range []struct {
+		desc      string
+		host      User
+		container User
+	}{
+		{"root", User{Uid: 100000, Gid: 200000}, User{Uid: 0, Gid: 0}},
+		{"inside first range", User{Uid: 100100, Gid: 200005}, User{Uid: 100, Gid: 5}},
+		{"last ID of range", User{Uid: 165535, Gid: 265535}, User{Uid: 65535, Gid: 65535}},
+		{"second uid range", User{Uid: 300009, Gid: 200000}, User{Uid: 70009, Gid: 0}},
+		{"uid below range", User{Uid: 0, Gid: 200000}, invalidUser},
+		{"uid past range", User{Uid: 165536, Gid: 200000}, invalidUser},
+		{"gid past range", User{Uid: 100000, Gid: 265536}, invalidUser},
+	} {
+		t.Run(test.desc, func(t *testing.T) {
+			r, err := idmap.ToContainer(test.host)
+			assert.Equal(t, test.container, r)
+			if test.container == invalidUser {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+	t.Run("round trip with ToHost", func(t *testing.T) {
+		container := User{Uid: 1234, Gid: 4321}
+		host, err := idmap.ToHost(container)
+		assert.NoError(t, err)
+		back, err := idmap.ToContainer(host)
+		assert.NoError(t, err)
+		assert.Equal(t, container, back)
+	})
+	t.Run("no map is identity", func(t *testing.T) {
+		r, err := (&IDMap{}).ToContainer(User{Uid: 7, Gid: 8})
+		assert.NoError(t, err)
+		assert.Equal(t, User{Uid: 7, Gid: 8}, r)
+	})
+	t.Run("overflowing range", func(t *testing.T) {
+		overflow := IDMap{UidMap: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 1<<32 - 10, Size: 100}}}
+		_, err := overflow.ToContainer(User{Uid: 1<<32 - 5})
+		assert.Error(t, err)
+	})
+}
+
+func TestShiftBackTranslator(t *testing.T) {
+	translate := shiftBackTranslator(IDMap{
+		UidMap: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 100000, Size: 65536}},
+		GidMap: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 200000, Size: 65536}},
+	})
+	for _, test := range []struct {
+		desc     string
+		owner    User
+		expected User
+	}{
+		{"both mapped", User{Uid: 100000, Gid: 200000}, User{Uid: 0, Gid: 0}},
+		{"inside range", User{Uid: 100100, Gid: 200005}, User{Uid: 100, Gid: 5}},
+		{"double-mapped nobody stays", User{Uid: 65534, Gid: 65534}, User{Uid: 65534, Gid: 65534}},
+		{"container IDs stay", User{Uid: 0, Gid: 0}, User{Uid: 0, Gid: 0}},
+		{"only uid mapped", User{Uid: 100001, Gid: 7}, User{Uid: 1, Gid: 7}},
+		{"uid range is not the gid range", User{Uid: 200000, Gid: 100000}, User{Uid: 200000, Gid: 100000}},
+	} {
+		t.Run(test.desc, func(t *testing.T) {
+			r, err := translate(test.owner)
+			assert.NoError(t, err)
+			assert.Equal(t, test.expected, r)
+		})
+	}
+}
+
 func TestToHostOverflow(t *testing.T) {
 	for _, test := range []struct {
 		idmap IDMap

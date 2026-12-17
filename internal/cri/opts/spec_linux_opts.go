@@ -208,26 +208,8 @@ func withMounts(osi osinterface.OS, config *runtime.ContainerConfig, extra []*ru
 				}
 			}
 
-			var uidMapping []runtimespec.LinuxIDMapping
-			if mount.UidMappings != nil {
-				for _, mapping := range mount.UidMappings {
-					uidMapping = append(uidMapping, runtimespec.LinuxIDMapping{
-						HostID:      mapping.HostId,
-						ContainerID: mapping.ContainerId,
-						Size:        mapping.Length,
-					})
-				}
-			}
-			var gidMapping []runtimespec.LinuxIDMapping
-			if mount.GidMappings != nil {
-				for _, mapping := range mount.GidMappings {
-					gidMapping = append(gidMapping, runtimespec.LinuxIDMapping{
-						HostID:      mapping.HostId,
-						ContainerID: mapping.ContainerId,
-						Size:        mapping.Length,
-					})
-				}
-			}
+			uidMapping := toSpecIDMappings(mount.UidMappings)
+			gidMapping := toSpecIDMappings(mount.GidMappings)
 
 			s.Mounts = append(s.Mounts, runtimespec.Mount{
 				Source:      src,

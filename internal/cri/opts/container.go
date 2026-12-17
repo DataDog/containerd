@@ -28,7 +28,9 @@ import (
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
+	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sync/semaphore"
+	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
@@ -36,6 +38,7 @@ import (
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/unpack"
+	"github.com/containerd/containerd/v2/internal/userns"
 	snpkg "github.com/containerd/containerd/v2/pkg/snapshotters"
 )
 
@@ -110,7 +113,9 @@ func unpackImage(ctx context.Context, client *containerd.Client, i containerd.Im
 // WithVolumes copies ownership of volume in rootfs to its corresponding host path.
 // It doesn't update runtime spec.
 // The passed in map is a host path to container path map for all volumes.
-func WithVolumes(volumeMounts map[string]string, platform imagespec.Platform) containerd.NewContainerOpts {
+// idMap is the user namespace mapping the volumes are mounted with, empty
+// without a user namespace.
+func WithVolumes(volumeMounts map[string]string, platform imagespec.Platform, idMap userns.IDMap) containerd.NewContainerOpts {
 	return func(ctx context.Context, client *containerd.Client, c *containers.Container) (err error) {
 		if c.Snapshotter == "" {
 			return errors.New("no snapshotter set for container")
@@ -123,6 +128,12 @@ func WithVolumes(volumeMounts map[string]string, platform imagespec.Platform) co
 		if err != nil {
 			return err
 		}
+		// For a user namespace, a snapshotter either returns uidmap/gidmap
+		// options, removed below so that the copy keeps container IDs, or maps
+		// the IDs itself (such as nydus with FUSE), so that the copy gets host
+		// IDs. The volumes are bind-mounted with idMap, which would then map
+		// those IDs a second time, out of the namespace.
+		shiftBack := needsOwnerShiftBack(idMap, mounts)
 		// Since only read is needed, append ReadOnly mount option to prevent linux kernel
 		// from syncing whole filesystem in umount syscall.
 		if len(mounts) == 1 && mounts[0].Type == "overlay" {
@@ -211,6 +222,12 @@ func WithVolumes(volumeMounts map[string]string, platform imagespec.Platform) co
 			if err := copyExistingContents(src, host); err != nil {
 				return fmt.Errorf("taking runtime copy of volume: %w", err)
 			}
+			if shiftBack {
+				log.G(ctx).Debugf("Shifting owners of volume %q back from host IDs", volume)
+				if err := userns.ShiftBackFromHost(host, idMap); err != nil {
+					return fmt.Errorf("shifting owners of volume %q back from host IDs: %w", volume, err)
+				}
+			}
 		}
 		return nil
 	}
@@ -233,4 +250,34 @@ func copyExistingContents(source, destination string) error {
 		return fmt.Errorf("volume at %q is not initially empty", destination)
 	}
 	return fs.CopyDir(destination, source, fs.WithXAttrExclude("security.selinux"))
+}
+
+// needsOwnerShiftBack reports whether the snapshot mounts show host IDs that a
+// copy of the volumes must shift back to container IDs: a user namespace is
+// used but the snapshotter returned no uidmap/gidmap option.
+func needsOwnerShiftBack(idMap userns.IDMap, mounts []mount.Mount) bool {
+	usesUserns := len(idMap.UidMap) > 0 || len(idMap.GidMap) > 0
+	return usesUserns && !mount.HasIDMapOption(mounts)
+}
+
+// IDMapFromCRI converts CRI user namespace mappings to an IDMap.
+func IDMapFromCRI(uidMappings, gidMappings []*runtime.IDMapping) userns.IDMap {
+	return userns.IDMap{
+		UidMap: toSpecIDMappings(uidMappings),
+		GidMap: toSpecIDMappings(gidMappings),
+	}
+}
+
+// toSpecIDMappings converts CRI ID mappings to runtime spec ID mappings. It
+// returns nil when there are none.
+func toSpecIDMappings(mappings []*runtime.IDMapping) []runtimespec.LinuxIDMapping {
+	var specMappings []runtimespec.LinuxIDMapping
+	for _, mapping := range mappings {
+		specMappings = append(specMappings, runtimespec.LinuxIDMapping{
+			HostID:      mapping.HostId,
+			ContainerID: mapping.ContainerId,
+			Size:        mapping.Length,
+		})
+	}
+	return specMappings
 }
