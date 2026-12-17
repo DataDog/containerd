@@ -97,10 +97,26 @@ func RemoveVolatileOption(mounts []Mount) []Mount {
 // RemoveIDMapOption copies and removes the uidmap/gidmap options on any of the mounts using it.
 func RemoveIDMapOption(mounts []Mount) []Mount {
 	return filterMountOptions(mounts, func(_ Mount, opt string) bool {
-		// Match all uidmap/gidmap prefixes because fuse-overlayfs also uses
-		// related options such as uidmapping and gidmapping.
-		return !strings.HasPrefix(opt, "uidmap") && !strings.HasPrefix(opt, "gidmap")
+		return !isIDMapOption(opt)
 	})
+}
+
+// HasIDMapOption reports whether any of the mounts asks for its IDs to be
+// mapped (uidmap/gidmap options). Without one, a snapshotter used for a user
+// namespace has already mapped the IDs itself, or does not map them.
+func HasIDMapOption(mounts []Mount) bool {
+	for _, m := range mounts {
+		if slices.ContainsFunc(m.Options, isIDMapOption) {
+			return true
+		}
+	}
+	return false
+}
+
+// isIDMapOption matches all uidmap/gidmap prefixes because fuse-overlayfs also
+// uses related options such as uidmapping and gidmapping.
+func isIDMapOption(opt string) bool {
+	return strings.HasPrefix(opt, "uidmap") || strings.HasPrefix(opt, "gidmap")
 }
 
 // filterMountOptions returns mounts filtering out options not matching the

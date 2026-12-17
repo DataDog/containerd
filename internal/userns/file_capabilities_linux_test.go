@@ -16,7 +16,7 @@
    limitations under the License.
 */
 
-package client
+package userns
 
 import (
 	"encoding/binary"
@@ -31,7 +31,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/containerd/containerd/v2/internal/userns"
 	"github.com/containerd/containerd/v2/pkg/testutil"
 	"github.com/containerd/continuity/sysx"
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -50,11 +49,20 @@ func testCapability(revision uint32, root uint32) []byte {
 	return caps
 }
 
-func testCapabilityMap() userns.IDMap {
-	return userns.IDMap{
+func testCapabilityMap() IDMap {
+	return IDMap{
 		UidMap: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 100000, Size: 65536}},
 		GidMap: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 200000, Size: 65536}},
 	}
+}
+
+func testCapabilityMapToHost(owner User) (User, error) {
+	idMap := testCapabilityMap()
+	return idMap.ToHost(owner)
+}
+
+func testRootUIDToHost(rootUID uint32) (uint32, error) {
+	return toHost(rootUID, testCapabilityMap().UidMap)
 }
 
 func TestRemapFileCapabilities(t *testing.T) {
@@ -66,7 +74,7 @@ func TestRemapFileCapabilities(t *testing.T) {
 				binary.LittleEndian.PutUint32(caps[16:], 0x20)
 			}
 			original := append([]byte(nil), caps...)
-			mapped, err := remapFileCapabilities(caps, testCapabilityMap())
+			mapped, err := remapFileCapabilities(caps, testRootUIDToHost)
 			require.NoError(t, err)
 			expected := uint32(100000)
 			if revision == capRevision3 {
@@ -85,23 +93,33 @@ func TestRemapFileCapabilities(t *testing.T) {
 	t.Run("no-effective-flag", func(t *testing.T) {
 		caps := testCapability(capRevision2, 0)
 		binary.LittleEndian.PutUint32(caps, capRevision2)
-		mapped, err := remapFileCapabilities(caps, testCapabilityMap())
+		mapped, err := remapFileCapabilities(caps, testRootUIDToHost)
 		require.NoError(t, err)
 		require.Equal(t, uint32(capRevision3), binary.LittleEndian.Uint32(mapped))
 	})
 	t.Run("unmapped-root", func(t *testing.T) {
-		_, err := remapFileCapabilities(testCapability(capRevision3, 65536), testCapabilityMap())
+		_, err := remapFileCapabilities(testCapability(capRevision3, 65536), testRootUIDToHost)
 		require.Error(t, err)
 	})
 	for _, caps := range [][]byte{nil, {1}, make([]byte, 4), testCapability(capRevision2, 0)[:19], append(testCapability(capRevision2, 0), 0)} {
-		_, err := remapFileCapabilities(caps, testCapabilityMap())
+		_, err := remapFileCapabilities(caps, testRootUIDToHost)
 		require.Error(t, err)
 	}
 }
 
 func setTestCapability(t *testing.T, path string) {
 	t.Helper()
-	err := sysx.LSetxattr(path, fileCapabilityXattr, testCapability(capRevision2, 0), 0)
+	setTestCapabilityBytes(t, path, testCapability(capRevision2, 0))
+}
+
+func setTestCapabilityWithRoot(t *testing.T, path string, rootUID uint32) {
+	t.Helper()
+	setTestCapabilityBytes(t, path, testCapability(capRevision3, rootUID))
+}
+
+func setTestCapabilityBytes(t *testing.T, path string, caps []byte) {
+	t.Helper()
+	err := sysx.LSetxattr(path, fileCapabilityXattr, caps, 0)
 	if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EPERM) {
 		t.Skipf("file capabilities unavailable: %v", err)
 	}
@@ -117,7 +135,7 @@ func TestChownPreservesFileCapabilities(t *testing.T) {
 	setTestCapability(t, path)
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
-	require.NoError(t, chown(root, testCapabilityMap())(path, info, nil))
+	require.NoError(t, chownPath(path, info, testCapabilityMapToHost))
 	caps, err := sysx.LGetxattr(path, fileCapabilityXattr)
 	require.NoError(t, err)
 	require.Equal(t, testCapability(capRevision3, 100000), caps)
@@ -131,7 +149,7 @@ func TestChownPreservesFileCapabilities(t *testing.T) {
 	require.NoError(t, os.Symlink(path, link))
 	info, err = os.Lstat(link)
 	require.NoError(t, err)
-	require.NoError(t, chown(root, testCapabilityMap())(link, info, nil))
+	require.NoError(t, chownPath(link, info, testCapabilityMapToHost))
 	caps, err = sysx.LGetxattr(path, fileCapabilityXattr)
 	require.NoError(t, err)
 	require.Equal(t, testCapability(capRevision3, 100000), caps)
@@ -139,7 +157,7 @@ func TestChownPreservesFileCapabilities(t *testing.T) {
 	require.NoError(t, os.WriteFile(plain, nil, 0644))
 	info, err = os.Lstat(plain)
 	require.NoError(t, err)
-	require.NoError(t, chown(root, testCapabilityMap())(plain, info, nil))
+	require.NoError(t, chownPath(plain, info, testCapabilityMapToHost))
 	_, err = sysx.LGetxattr(plain, fileCapabilityXattr)
 	require.ErrorIs(t, err, unix.ENODATA)
 }
@@ -182,7 +200,7 @@ func TestRemappedFileCapabilitiesExec(t *testing.T) {
 	setTestCapability(t, path)
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
-	require.NoError(t, chown(root, testCapabilityMap())(path, info, nil))
+	require.NoError(t, chownPath(path, info, testCapabilityMapToHost))
 	for _, tc := range []struct {
 		name    string
 		hostUID int

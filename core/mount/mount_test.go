@@ -437,6 +437,46 @@ func TestRemoveIDMapOption(t *testing.T) {
 	}
 }
 
+func TestHasIDMapOption(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		input    []Mount
+		expected bool
+	}{
+		{desc: "no mounts", input: nil, expected: false},
+		{
+			desc:     "no idmap option",
+			input:    []Mount{{Type: "overlay", Options: []string{"index=off", "lowerdir=/a"}}},
+			expected: false,
+		},
+		{
+			desc:     "uidmap option",
+			input:    []Mount{{Type: "overlay", Options: []string{"index=off", "uidmap=0:1000:1"}}},
+			expected: true,
+		},
+		{
+			desc:     "fuse-overlayfs gidmapping option",
+			input:    []Mount{{Type: "fuse-overlayfs", Options: []string{"gidmapping=0:1000:1"}}},
+			expected: true,
+		},
+		{
+			desc: "idmap option on a later mount",
+			input: []Mount{
+				{Type: "bind", Options: []string{"ro"}},
+				{Type: "overlay", Options: []string{"uidmap=0:1000:1"}},
+			},
+			expected: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			if got := HasIDMapOption(tc.input); got != tc.expected {
+				t.Fatalf("HasIDMapOption() = %v, want %v", got, tc.expected)
+			}
+		})
+	}
+}
+
 func assertNoMountAlias(t *testing.T, desc string, actual, input, original []Mount) {
 	t.Helper()
 	if len(actual) == 0 {

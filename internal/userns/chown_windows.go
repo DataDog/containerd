@@ -1,4 +1,4 @@
-//go:build !linux && !windows
+//go:build windows
 
 /*
    Copyright The containerd Authors.
@@ -16,14 +16,15 @@
    limitations under the License.
 */
 
-package client
+package userns
 
-import "github.com/containerd/containerd/v2/internal/userns"
+import (
+	"fmt"
 
-func remappedFileCapabilities(string, userns.IDMap) ([]byte, error) {
-	return nil, nil
-}
+	"github.com/containerd/errdefs"
+)
 
-func restoreFileCapabilities(string, []byte) error {
-	return nil
+// ShiftBackFromHost is not supported on Windows, which has no user namespaces.
+func ShiftBackFromHost(string, IDMap) error {
+	return fmt.Errorf("shifting file owners back from host IDs: %w", errdefs.ErrNotImplemented)
 }

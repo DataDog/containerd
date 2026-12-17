@@ -382,7 +382,9 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		for _, v := range volumeMounts {
 			mountMap[filepath.Clean(v.HostPath)] = v.ContainerPath
 		}
-		opts = append(opts, customopts.WithVolumes(mountMap, platform))
+		// volumeMounts gives every image volume the same user namespace mapping.
+		idMap := customopts.IDMapFromCRI(volumeMounts[0].UidMappings, volumeMounts[0].GidMappings)
+		opts = append(opts, customopts.WithVolumes(mountMap, platform, idMap))
 	}
 	r.meta.ImageRef = r.imageID
 	if signal := r.containerConfig.GetStopSignal(); signal != runtime.Signal_RUNTIME_DEFAULT {
